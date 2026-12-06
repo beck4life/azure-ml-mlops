@@ -1,0 +1,12 @@
+$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineDeployment.schema.json
+name: green
+endpoint_name: fraud-detection-endpoint
+model: azureml:fraud-detector:2
+code_configuration:
+  code: ../ml/src/fraud_ml
+  scoring_script: score.py
+environment:
+  image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04:latest
+  conda_file: ./conda.yml
+instance_type: Standard_DS2_v2
+instance_count: 1

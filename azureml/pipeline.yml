@@ -1,0 +1,32 @@
+$schema: https://azuremlschemas.azureedge.net/latest/pipelineJob.schema.json
+type: pipeline
+display_name: fraud-detection-training-pipeline
+experiment_name: fraud-detection-mlops
+description: End-to-end Azure ML training, PR-AUC quality gate, and model registration
+  pipeline.
+inputs:
+  dataset_version: v1
+  n_samples: 3000
+  min_pr_auc: 0.65
+outputs:
+  promoted_model:
+    type: custom_model
+    mode: rw_mount
+settings:
+  default_compute: azureml:cpu-cluster
+jobs:
+  train_and_register:
+    type: command
+    code: ../ml/src
+    environment:
+      image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04:latest
+      conda_file: ./conda.yml
+    command: PYTHONPATH=. python -m fraud_ml.train --dataset-version ${{inputs.dataset_version}}
+      --n-samples ${{inputs.n_samples}} --min-pr-auc ${{inputs.min_pr_auc}} --registry-dir
+      ./tmp_registry --output-model-dir ${{outputs.promoted_model}}
+    inputs:
+      dataset_version: ${{parent.inputs.dataset_version}}
+      n_samples: ${{parent.inputs.n_samples}}
+      min_pr_auc: ${{parent.inputs.min_pr_auc}}
+    outputs:
+      promoted_model: ${{parent.outputs.promoted_model}}

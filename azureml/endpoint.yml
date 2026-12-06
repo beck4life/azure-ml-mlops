@@ -1,0 +1,4 @@
+$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineEndpoint.schema.json
+name: fraud-detection-endpoint
+description: Decoupled Fraud Detection Managed Online Endpoint (Blue/Green MLOps).
+auth_mode: key
