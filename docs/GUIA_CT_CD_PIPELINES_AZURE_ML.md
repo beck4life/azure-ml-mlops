@@ -92,3 +92,86 @@ curl -X POST \
 - Si CT termina con éxito, **CD — Continuous Deployment (Models Only)** se dispara solo.
 - Si quieres conectar un registro hecho directamente desde un **Azure ML Schedule**, configura una suscripción de **Azure Event Grid** sobre el evento `Microsoft.MachineLearningServices.ModelRegistered` apuntando a `repository_dispatch` con `event_type: "model-registered"`.
 - También puedes lanzarlo manualmente desde GitHub Actions eligiendo `model_version`, `target_deployment` (`green`/`blue`), `canary_percent` (`10%`) y `auto_promote_100`.
+
+---
+
+## 4. Comandos exactos para subir pipelines, schedules y desplegar modelos (Azure CLI v2)
+
+Ejecuta estos comandos desde la carpeta raíz `azure-ml-mlops/`:
+
+### 4.1. Preparación inicial (una sola vez)
+```bash
+az login
+az extension add --name ml --yes
+az account set --subscription "181cfad1-27ea-4cda-a249-4acb86103ae2"
+az configure --defaults group=softka-demo workspace=azure-ml-mlops
+```
+
+### 4.2. Regenerar los YAMLs desde Python (si cambias `azure_pipeline.py`)
+```bash
+PYTHONPATH=ml/src .venv/bin/python -m fraud_ml.azure_pipeline --output-dir azureml
+```
+
+### 4.3. Subir y ejecutar el Pipeline de entrenamiento + Quality Gate (`pipeline.yml`)
+```bash
+# Entrenar v1
+az ml job create --file azureml/pipeline.yml --set inputs.dataset_version=v1 --stream
+
+# Entrenar v2
+az ml job create --file azureml/pipeline.yml --set inputs.dataset_version=v2 --stream
+```
+
+### 4.4. Crear, actualizar o pausar el Schedule semanal (`schedule-retrain.yml`)
+```bash
+# Crear el Schedule en Azure ML (queda en Assets -> Jobs -> All schedules)
+az ml schedule create --file azureml/schedule-retrain.yml
+
+# Actualizarlo si editas el cron o pipeline.yml
+az ml schedule update --file azureml/schedule-retrain.yml
+
+# Pausar / reactivar el Schedule
+az ml schedule disable --name fraud-detection-weekly-retrain
+az ml schedule enable --name fraud-detection-weekly-retrain
+```
+
+### 4.5. Registrar el modelo generado por un Pipeline Job
+Reemplaza `<JOB_NAME>` por el ID del job (por ejemplo `strong_leaf_1gmjnj3qkv`):
+```bash
+az ml model create \
+  --name fraud-detector \
+  --type custom_model \
+  --path "azureml://jobs/<JOB_NAME>/outputs/promoted_model"
+```
+
+### 4.6. Desplegar el Endpoint y hacer Blue/Green Swap (`endpoint.yml` + `deployment-*.yml`)
+```bash
+# 1. Crear el Managed Online Endpoint (solo si no existe)
+az ml online-endpoint create --file azureml/endpoint.yml --name fraud-endpoint-gb-02
+
+# 2. Crear o actualizar deployment blue (v1)
+az ml online-deployment create \
+  --file azureml/deployment-blue.yml \
+  --endpoint-name fraud-endpoint-gb-02 \
+  --set model=azureml:fraud-detector:1
+
+# 3. Crear o actualizar deployment green (v2) con 0% de tráfico inicial
+az ml online-deployment create \
+  --file azureml/deployment-green.yml \
+  --endpoint-name fraud-endpoint-gb-02 \
+  --set model=azureml:fraud-detector:2
+
+# 4. Canary (10% green / 90% blue)
+az ml online-endpoint update --name fraud-endpoint-gb-02 --traffic "green=10 blue=90"
+
+# 5. Blue/Green Swap definitivo (100% green / 0% blue)
+az ml online-endpoint update --name fraud-endpoint-gb-02 --traffic "green=100 blue=0"
+```
+
+### 4.7. Limpieza para detener cobros por hora
+```bash
+# Eliminar el Online Endpoint (y sus deployments blue/green)
+az ml online-endpoint delete --name fraud-endpoint-gb-02 --yes
+
+# (Opcional) Pausar el Schedule semanal si no quieres corridas los domingos
+az ml schedule disable --name fraud-detection-weekly-retrain
+```

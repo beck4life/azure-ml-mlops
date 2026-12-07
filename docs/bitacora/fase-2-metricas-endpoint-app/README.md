@@ -36,6 +36,7 @@ Siguiente paso → Fase 3: Ciclo MLOps v1 → v2 (Blue/Green Swap) y limpieza
 | 2 | [02-despliegue-online-endpoint-y-errores.md](./02-despliegue-online-endpoint-y-errores.md) | Creación del Managed Online Endpoint (`blue`), archivo `score.py` y solución de los 3 errores de Azure (`BadRequest`, `SubscriptionNotRegistered`, endpoint previo fallido). | Completado |
 | 3 | [03-pruebas-endpoint-y-postman.md](./03-pruebas-endpoint-y-postman.md) | Por qué falla el navegador en `/score`, solución de `key_auth_bad_header_forbidden`, obtención de la Primary key y prueba exitosa en Postman. | Completado |
 | 4 | [04-conexion-app-fastapi-react.md](./04-conexion-app-fastapi-react.md) | Configuración de `.env` (y corrección del `401` por `.env.example`), arranque local en puertos libres (`8010` / `5174`) y verificación en el dashboard web. | Completado |
+| 5 | [05-automatizacion-pipelines-ct-cd.md](./05-automatizacion-pipelines-ct-cd.md) | Desacople CI/CT/CD (`ct-train-model.yml`, `cd-deploy-model.yml`), envío del pipeline `strong_leaf_1gmjnj3qkv` y registro del Schedule semanal `fraud-detection-weekly-retrain`. | Completado |
 
 ---
 
