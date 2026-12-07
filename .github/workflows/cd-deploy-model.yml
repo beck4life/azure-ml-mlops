@@ -1,0 +1,184 @@
+name: CD — Continuous Deployment (Models Only, Blue/Green)
+
+on:
+  # 1. Automático cuando el workflow de CT termina con éxito (nuevo modelo registrado)
+  workflow_run:
+    workflows: ["CT — Continuous Training (Azure ML Pipeline)"]
+    types:
+      - completed
+
+  # 2. Automático por evento externo (ej. Azure Event Grid cuando un Azure ML Schedule registra un modelo)
+  repository_dispatch:
+    types: [model-registered]
+
+  # 3. Disparo manual (independiente del deploy de la app FastAPI/React)
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: "Versión de fraud-detector a desplegar (vacío = última versión registrada)"
+        required: false
+        default: ""
+        type: string
+      target_deployment:
+        description: "Deployment destino para el nuevo modelo"
+        required: true
+        default: "green"
+        type: choice
+        options:
+          - green
+          - blue
+      canary_percent:
+        description: "Porcentaje inicial de tráfico Canary antes de pasar a 100%"
+        required: true
+        default: "10"
+        type: choice
+        options:
+          - "10"
+          - "25"
+          - "0"
+      auto_promote_100:
+        description: "Promover automáticamente a 100% si pasan los smoke tests"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  ENDPOINT_NAME: ${{ vars.AZURE_ML_ENDPOINT_NAME || 'fraud-endpoint-gb-02' }}
+  TARGET_DEPLOYMENT: ${{ github.event.inputs.target_deployment || github.event.client_payload.target_deployment || 'green' }}
+  CANARY_PERCENT: ${{ github.event.inputs.canary_percent || '10' }}
+  AUTO_PROMOTE_100: ${{ github.event.inputs.auto_promote_100 || 'true' }}
+
+jobs:
+  deploy-model:
+    name: Deploy Model, Smoke Test & Blue/Green Traffic Swap
+    # Si viene de workflow_run, solo correr si CT terminó con éxito
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Install Azure ML CLI v2 extension
+        run: az extension add --name ml --yes
+
+      - name: Configure Azure ML default workspace
+        run: |
+          az account set --subscription "${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+          az configure --defaults group="${{ secrets.AZURE_RESOURCE_GROUP }}" workspace="${{ secrets.AZURE_ML_WORKSPACE }}"
+
+      - name: Resolve model version from Azure ML Model Registry
+        id: resolve_model
+        run: |
+          REQUESTED="${{ github.event.inputs.model_version || github.event.client_payload.model_version }}"
+          if [ -n "${REQUESTED}" ]; then
+            VERSION="${REQUESTED}"
+          else
+            VERSION=$(az ml model list --name fraud-detector --query "[0].version" -o tsv)
+          fi
+          if [ -z "${VERSION}" ]; then
+            echo "No registered versions found for model fraud-detector."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Deploying fraud-detector:${VERSION} to endpoint ${ENDPOINT_NAME} (${TARGET_DEPLOYMENT})"
+
+      - name: Ensure Managed Online Endpoint exists
+        run: |
+          if ! az ml online-endpoint show --name "${ENDPOINT_NAME}" >/dev/null 2>&1; then
+            az ml online-endpoint create --file azureml/endpoint.yml --name "${ENDPOINT_NAME}"
+          fi
+
+      - name: Deploy new model version to target slot (0% traffic initially)
+        run: |
+          DEPLOYMENT_FILE="azureml/deployment-${TARGET_DEPLOYMENT}.yml"
+          if az ml online-deployment show --endpoint-name "${ENDPOINT_NAME}" --name "${TARGET_DEPLOYMENT}" >/dev/null 2>&1; then
+            az ml online-deployment update \
+              --file "${DEPLOYMENT_FILE}" \
+              --endpoint-name "${ENDPOINT_NAME}" \
+              --set model="azureml:fraud-detector:${{ steps.resolve_model.outputs.version }}"
+          else
+            az ml online-deployment create \
+              --file "${DEPLOYMENT_FILE}" \
+              --endpoint-name "${ENDPOINT_NAME}" \
+              --set model="azureml:fraud-detector:${{ steps.resolve_model.outputs.version }}"
+          fi
+
+      - name: Run automated smoke tests directly against target deployment
+        run: |
+          SCORING_URI=$(az ml online-endpoint show --name "${ENDPOINT_NAME}" --query scoring_uri -o tsv)
+          API_KEY=$(az ml online-endpoint get-credentials --name "${ENDPOINT_NAME}" --query primaryKey -o tsv)
+
+          RESPONSE=$(curl -sS -w "\n%{http_code}" -X POST "${SCORING_URI}" \
+            -H "Authorization: Bearer ${API_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "azureml-model-deployment: ${TARGET_DEPLOYMENT}" \
+            -d '{
+              "data": [
+                {
+                  "amount": 4800.0,
+                  "hour_of_day": 3,
+                  "distance_from_home_km": 320.0,
+                  "tx_count_last_1h": 6,
+                  "avg_amount_30d": 120.0,
+                  "account_age_days": 25,
+                  "is_international": 1,
+                  "card_present": 0,
+                  "merchant_category": "crypto_exchange",
+                  "channel": "online"
+                }
+              ]
+            }')
+
+          HTTP_CODE=$(echo "${RESPONSE}" | tail -n1)
+          BODY=$(echo "${RESPONSE}" | sed '$d')
+          echo "Smoke test HTTP ${HTTP_CODE}: ${BODY}"
+
+          if [ "${HTTP_CODE}" != "200" ]; then
+            echo "Smoke test FAILED. Traffic was NOT moved."
+            exit 1
+          fi
+
+          python3 -c '
+          import json, sys
+          raw = json.loads(sys.argv[1])
+          parsed = json.loads(raw) if isinstance(raw, str) else raw
+          preds = parsed.get("predictions", [])
+          assert isinstance(preds, list) and len(preds) == 1, f"Invalid predictions: {parsed}"
+          assert 0.0 <= float(preds[0]) <= 1.0, f"Probability out of range: {preds}"
+          print("Smoke test PASSED:", parsed)
+          ' "${BODY}"
+
+      - name: Canary rollout (e.g., 10% target / 90% standby)
+        if: ${{ env.CANARY_PERCENT != '0' }}
+        run: |
+          if [ "${TARGET_DEPLOYMENT}" = "green" ]; then
+            OTHER="blue"
+          else
+            OTHER="green"
+          fi
+
+          if az ml online-deployment show --endpoint-name "${ENDPOINT_NAME}" --name "${OTHER}" >/dev/null 2>&1; then
+            OTHER_PCT=$((100 - CANARY_PERCENT))
+            echo "Shifting Canary traffic: ${TARGET_DEPLOYMENT}=${CANARY_PERCENT}%, ${OTHER}=${OTHER_PCT}%"
+            az ml online-endpoint update \
+              --name "${ENDPOINT_NAME}" \
+              --traffic "${TARGET_DEPLOYMENT}=${CANARY_PERCENT} ${OTHER}=${OTHER_PCT}"
+          else
+            echo "Standby deployment ${OTHER} does not exist yet; skipping split Canary."
+          fi
+
+      - name: Promote target deployment to 100% traffic (Blue/Green Swap)
+        if: ${{ env.AUTO_PROMOTE_100 == 'true' }}
+        run: |
+          echo "Promoting ${TARGET_DEPLOYMENT} to 100% traffic on ${ENDPOINT_NAME}"
+          az ml online-endpoint update \
+            --name "${ENDPOINT_NAME}" \
+            --traffic "${TARGET_DEPLOYMENT}=100"

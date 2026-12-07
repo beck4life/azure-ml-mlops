@@ -1,0 +1,10 @@
+$schema: https://azuremlschemas.azureedge.net/latest/schedule.schema.json
+name: fraud-detection-weekly-retrain
+display_name: Weekly Fraud Detection Continuous Training (CT)
+description: Executes the Azure ML training & quality-gate pipeline every Sunday at
+  02:00 UTC.
+trigger:
+  type: cron
+  expression: 0 2 * * 0
+  time_zone: UTC
+create_job: ./pipeline.yml

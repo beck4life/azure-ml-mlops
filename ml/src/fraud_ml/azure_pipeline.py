@@ -22,7 +22,8 @@ def _conda_spec() -> dict[str, Any]:
                     "pandas>=2.2.3",
                     "numpy>=2.1.0",
                     "joblib>=1.4.2",
-                    "mlflow>=2.16.0",
+                    "mlflow-skinny",
+                    "azureml-mlflow",
                     "azureml-inference-server-http>=1.3.0",
                 ]
             },
@@ -110,12 +111,30 @@ def _deployment_spec(name: str, model_version: str) -> dict[str, Any]:
     }
 
 
+def _schedule_spec() -> dict[str, Any]:
+    return {
+        "$schema": "https://azuremlschemas.azureedge.net/latest/schedule.schema.json",
+        "name": "fraud-detection-weekly-retrain",
+        "display_name": "Weekly Fraud Detection Continuous Training (CT)",
+        "description": (
+            "Executes the Azure ML training & quality-gate pipeline every Sunday at 02:00 UTC."
+        ),
+        "trigger": {
+            "type": "cron",
+            "expression": "0 2 * * 0",
+            "time_zone": "UTC",
+        },
+        "create_job": "./pipeline.yml",
+    }
+
+
 def export_azure_ml_specs(output_dir: Path = Path("azureml")) -> list[Path]:
-    """Write Azure ML CLI v2 YAML manifests for training pipelines and Blue/Green deployments."""
+    """Write Azure ML CLI v2 YAML manifests for pipelines, schedules, and deployments."""
     output_dir.mkdir(parents=True, exist_ok=True)
     specs: dict[str, dict[str, Any]] = {
         "conda.yml": _conda_spec(),
         "pipeline.yml": _pipeline_spec(),
+        "schedule-retrain.yml": _schedule_spec(),
         "endpoint.yml": _endpoint_spec(),
         "deployment-blue.yml": _deployment_spec(name="blue", model_version="1"),
         "deployment-green.yml": _deployment_spec(name="green", model_version="2"),

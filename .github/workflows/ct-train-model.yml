@@ -1,0 +1,97 @@
+name: CT — Continuous Training (Azure ML Pipeline)
+
+on:
+  # 1. Reentrenamiento periódico (cada domingo a las 02:00 UTC)
+  schedule:
+    - cron: "0 2 * * 0"
+
+  # 2. Disparo por evento externo (Data Drift detectado o llegada de datos nuevos)
+  repository_dispatch:
+    types: [drift-detected, new-data-arrived]
+
+  # 3. Disparo manual desde GitHub Actions
+  workflow_dispatch:
+    inputs:
+      dataset_version:
+        description: "Versión de dataset para entrenamiento (v1 o v2)"
+        required: true
+        default: "v2"
+        type: choice
+        options:
+          - v1
+          - v2
+      min_pr_auc:
+        description: "Umbral mínimo de PR-AUC para el Quality Gate"
+        required: true
+        default: "0.65"
+        type: string
+      register_schedule:
+        description: "Registrar/actualizar también el Schedule nativo en Azure ML"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  DATASET_VERSION: ${{ github.event.inputs.dataset_version || github.event.client_payload.dataset_version || 'v2' }}
+  MIN_PR_AUC: ${{ github.event.inputs.min_pr_auc || '0.65' }}
+
+jobs:
+  continuous-training:
+    name: Train, Quality Gate & Register Model in Azure ML
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Install Azure ML CLI v2 extension
+        run: az extension add --name ml --yes
+
+      - name: Configure Azure ML default workspace
+        run: |
+          az account set --subscription "${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+          az configure --defaults group="${{ secrets.AZURE_RESOURCE_GROUP }}" workspace="${{ secrets.AZURE_ML_WORKSPACE }}"
+
+      - name: Register/Update Azure ML Weekly Schedule (optional)
+        if: ${{ github.event.inputs.register_schedule == 'true' }}
+        run: |
+          az ml schedule create --file azureml/schedule-retrain.yml || \
+          az ml schedule update --file azureml/schedule-retrain.yml
+
+      - name: Run Azure ML Training & Quality Gate Pipeline
+        id: train_job
+        run: |
+          JOB_NAME=$(az ml job create \
+            --file azureml/pipeline.yml \
+            --set inputs.dataset_version="${DATASET_VERSION}" \
+            --set inputs.min_pr_auc="${MIN_PR_AUC}" \
+            --query name -o tsv)
+          echo "job_name=${JOB_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Submitted Azure ML Pipeline Job: ${JOB_NAME}"
+          az ml job stream --name "${JOB_NAME}"
+
+          STATUS=$(az ml job show --name "${JOB_NAME}" --query status -o tsv)
+          echo "Final Job Status: ${STATUS}"
+          if [ "${STATUS}" != "Completed" ]; then
+            echo "Pipeline failed or did not pass Quality Gate (PR-AUC >= ${MIN_PR_AUC}). Model will NOT be registered."
+            exit 1
+          fi
+
+      - name: Register promoted model in Azure ML Model Registry
+        id: register_model
+        run: |
+          MODEL_VERSION=$(az ml model create \
+            --name fraud-detector \
+            --type custom_model \
+            --path "azureml://jobs/${{ steps.train_job.outputs.job_name }}/outputs/promoted_model" \
+            --description "Promoted by CT pipeline (${{ steps.train_job.outputs.job_name }}, dataset=${DATASET_VERSION})" \
+            --query version -o tsv)
+          echo "model_version=${MODEL_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Registered model fraud-detector version ${MODEL_VERSION}"

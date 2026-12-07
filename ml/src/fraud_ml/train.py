@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,16 +96,21 @@ def _log_to_mlflow_if_available(
     metrics: dict[str, float],
 ) -> None:
     """Log params and metrics to Azure ML MLflow tracking when running in Azure ML Jobs."""
-    try:
-        import mlflow
-    except ImportError:
+    if not os.getenv("MLFLOW_TRACKING_URI"):
         return
 
     try:
-        mlflow.log_params({"dataset_version": dataset_version, "model_name": model_name})
-        mlflow.log_metrics(metrics)
-    except Exception:
-        # Local runs without an active MLflow tracking URI should not fail training
+        import mlflow
+    except ImportError as exc:
+        print(f"Warning: MLflow not installed; skipping metrics logging ({exc})")
+        return
+
+    try:
+        with mlflow.start_run():
+            mlflow.log_params({"dataset_version": dataset_version, "model_name": model_name})
+            mlflow.log_metrics(metrics)
+    except Exception as exc:
+        print(f"Warning: MLflow logging failed ({exc})")
         return
 
 
