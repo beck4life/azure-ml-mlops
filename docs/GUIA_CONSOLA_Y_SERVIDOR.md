@@ -163,7 +163,7 @@ az ml compute create \
   --type amlcompute \
   --min-instances 0 \
   --max-instances 2 \
-  --size Standard_DS2_v2
+  --size Standard_D2as_v4
 ```
 
 ### Paso 3.3: Ejecutar el Pipeline `v1` y registrar `fraud-detector:1`

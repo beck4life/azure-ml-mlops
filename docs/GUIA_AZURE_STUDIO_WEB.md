@@ -23,7 +23,7 @@ Esta guía explica cómo operar visualmente el PoC y ejecutar un **ciclo complet
 2. Selecciona la pestaña **Compute clusters** y haz clic en **+ New**.
 3. Configura:
    - **Virtual machine tier:** Dedicated.
-   - **Virtual machine size:** `Standard_DS2_v2`.
+   - **Virtual machine size:** `Standard_D2as_v4`.
    - **Compute name:** `cpu-cluster`.
    - **Minimum number of nodes:** `0` (para que no cobre cuando no esté entrenando).
    - **Maximum number of nodes:** `2`.
@@ -69,7 +69,7 @@ Esta guía explica cómo operar visualmente el PoC y ejecutar un **ciclo complet
    - **Deployment name:** `blue`.
    - **Scoring script:** sube `ml/src/fraud_ml/score.py` (carpeta `ml/src/fraud_ml`).
    - **Environment:** crea/selecciona el entorno usando `azureml/conda.yml` sobre la imagen base `mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04:latest`.
-   - **Virtual machine:** `Standard_DS2_v2`, **Instance count:** `1`.
+   - **Virtual machine:** `Standard_D2as_v4`, **Instance count:** `1`.
    - **Traffic:** `100%` para `blue`.
 4. Haz clic en **Create** y espera a que el estado cambie a **Succeeded**.
 
@@ -123,7 +123,7 @@ Esta guía explica cómo operar visualmente el PoC y ejecutar un **ciclo complet
 3. Ve a **Assets → Endpoints → `fraud-detection-endpoint`** y haz clic en **+ Add deployment**:
    - **Deployment name:** `green`.
    - **Model:** `fraud-detector` versión `2`.
-   - Mismo `score.py`, entorno y VM (`Standard_DS2_v2`, 1 instancia).
+   - Mismo `score.py`, entorno y VM (`Standard_D2as_v4`, 1 instancia).
    - Deja el tráfico inicial de `green` en `0%` hasta que quede en estado **Succeeded**.
 4. Haz clic en **Update traffic** en la barra superior del endpoint:
    - Cambia `blue` a **`0%`** y `green` a **`100%`**.

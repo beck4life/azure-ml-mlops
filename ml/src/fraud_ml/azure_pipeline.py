@@ -105,7 +105,7 @@ def _deployment_spec(name: str, model_version: str) -> dict[str, Any]:
             "image": "mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04:latest",
             "conda_file": "./conda.yml",
         },
-        "instance_type": "Standard_DS2_v2",
+        "instance_type": "Standard_D2as_v4",
         "instance_count": 1,
     }
 
