@@ -71,25 +71,35 @@ Este documento registra cronológicamente todo lo que ejecutamos paso a paso par
 6. En **5. Environment:** pestaña **Custom environments** → **`fraud-ml-env:1`**.
 7. En **6. Review:** hicimos clic en **`Submit training job`**.
 
-### 3.3. Corrección del error de ejecución (Exit code 127)
-1. El primer intento ejecutó correctamente el entorno y `train.py`, pero falló a los ~1m 19s con:
+### 3.3. Corrección de errores de salto de línea (Run 1 y Run 2 → Exit code 127)
+1. **Run 1:** ejecutó correctamente el entorno y `train.py`, pero falló a los ~1m 19s con:
    ```text
    train.py: error: argument --registry-dir: expected one argument
    /bin/bash: line 1: ./tmp_registry: No such file or directory
    ```
-   **Causa:** al pegar el comando en el cuadro de texto, se coló un salto de línea entre `--registry-dir` y `./tmp_registry`.
-2. Para corregirlo sin rehacer el wizard, hicimos clic en **`Edit and submit`** (en la barra superior del job fallido), pegamos el comando en **una sola línea** usando `=`:
-   ```bash
-   PYTHONPATH=.:./src python -m fraud_ml.train --dataset-version=v1 --n-samples=3000 --min-pr-auc=0.65 --registry-dir=./tmp_registry --output-model-dir=./outputs/promoted_model
+   **Causa:** al pegar el comando largo en el cuadro de texto, se coló un salto de línea entre `--registry-dir` y `./tmp_registry`.
+2. **Run 2:** usamos el botón **`Edit and submit`** en el job fallido y reenviamos con `=` en los flags. Esta vez el modelo **entrenó completo y pasó el Quality Gate**:
+   ```text
+   Promoted v1 (logistic_regression, dataset=v1) PR-AUC=0.788 ROC-AUC=0.9116
+   /bin/bash: line 1: --registry-dir=./tmp_registry: No such file or directory
    ```
-   y enviamos el nuevo run con **Submit**.
+   **Causa raíz definitiva:** al copiar una línea larga desde la terminal, el ajuste de ancho (*wrap*) de la ventana insertó un salto de línea oculto justo antes de `--registry-dir=./tmp_registry`. Bash ejecutó el entrenamiento en la primera línea (sin `--output-model-dir`) y luego intentó correr `--registry-dir=./tmp_registry` como un segundo comando (exit code 127).
+
+### 3.4. Simplificación del comando y Run 3 exitoso (`Completed`)
+1. Revisamos [train.py](../../ml/src/fraud_ml/train.py) y [config.py](../../ml/src/fraud_ml/config.py) y confirmamos que `--n-samples 3000`, `--min-pr-auc 0.65` y `--registry-dir artifacts/registry` ya son valores por defecto.
+2. Redujimos el comando a lo estrictamente necesario y creamos [COMANDOS_AZURE_ML_STUDIO.md](./COMANDOS_AZURE_ML_STUDIO.md) para copiarlo directamente desde el editor sin saltos de línea de terminal:
+   ```bash
+   PYTHONPATH=.:./src python -m fraud_ml.train --dataset-version v1 --output-model-dir ./outputs/promoted_model
+   ```
+   *(El desglose detallado de qué hace cada parte del comando y cada etapa interna de `fraud_ml.train` está documentado en [GLOSARIO_TERMINOS_MLOPS_AZURE.md](./GLOSARIO_TERMINOS_MLOPS_AZURE.md#anatomia-del-comando-de-entrenamiento)).*
+3. Ejecutamos el **Run 3** vía **`Edit and submit`** con ese comando corto. El job terminó en estado **`Completed`** en pocos segundos (porque la imagen de `fraud-ml-env` ya estaba cacheada y el nodo de `cpu-cluster` seguía activo del run anterior).
 
 ---
 
 ## Siguientes pasos pendientes (del flujo MLOps)
-1. Confirmar que el job quede en **Completed**, revisar **Metrics** y verificar `outputs/promoted_model` (`model.joblib` y `metadata.json`).
+1. En el job **`Completed`**, revisar **Metrics** y confirmar en **Outputs + logs → `outputs/promoted_model`** que existen `model.joblib` y `metadata.json`.
 2. Registrar el modelo como **`fraud-detector`** versión **`1`** (**+ Register model**).
 3. Desplegar el Managed Online Endpoint **`fraud-detection-endpoint`** (deployment `blue`, reutilizando `fraud-ml-env` y `Standard_D2as_v4`).
 4. Copiar **REST endpoint** y **Primary key** desde la pestaña **Consume** al `.env` del proyecto (`PREDICTOR_BACKEND=azureml`) y reiniciar el backend.
-5. Completar el ciclo **`v1 → v2`** (nuevo run con `--dataset-version=v2`, registrar versión `2`, deployment `green` y cambio de tráfico `0% → 100%`).
+5. Completar el ciclo **`v1 → v2`** (nuevo run con `--dataset-version v2`, registrar versión `2`, deployment `green` y cambio de tráfico `0% → 100%`).
 6. Eliminar el endpoint al finalizar las pruebas para evitar cargos por hora.
