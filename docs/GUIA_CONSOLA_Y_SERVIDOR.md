@@ -283,3 +283,131 @@ Evalúa una transacción desde la UI (`http://<IP-DEL-SERVIDOR>:5173`): verás `
 az ml online-endpoint delete --name fraud-detection-endpoint --yes
 az group delete --name "$AZ_RESOURCE_GROUP" --yes --no-wait
 ```
+
+---
+
+## Parte 4: Automatización de Pipelines (CT/CD) y Schedules desde Consola
+
+Esta sección documenta cómo configurar y operar desde la terminal los **pipelines automatizados** (desacoplando el entrenamiento y despliegue de modelos del despliegue de la app).
+
+### Paso 4.1: Registrar Resource Providers necesarios (primera vez en la suscripción)
+
+Evita el error `SubscriptionNotRegistered` al crear Managed Online Endpoints:
+
+```bash
+az provider register --namespace Microsoft.Cdn
+az provider register --namespace Microsoft.PolicyInsights
+
+# Verificar que ambos estén en estado Registered
+az provider show --namespace Microsoft.Cdn --query registrationState -o tsv
+az provider show --namespace Microsoft.PolicyInsights --query registrationState -o tsv
+```
+
+### Paso 4.2: Configurar contexto por defecto y regenerar manifiestos
+
+```bash
+az login
+az extension add --name ml --yes
+az account set --subscription "181cfad1-27ea-4cda-a249-4acb86103ae2"
+az configure --defaults group=softka-demo workspace=azure-ml-mlops
+
+# Regenera azureml/*.yml (incluye pipeline.yml y schedule-retrain.yml)
+make export-azure-specs
+```
+
+### Paso 4.3: Subir y ejecutar el Pipeline de entrenamiento + Quality Gate (`pipeline.yml`)
+
+```bash
+# Enviar pipeline (aparece en Azure ML Studio -> Assets -> Jobs -> fraud-detection-mlops)
+JOB_NAME=$(az ml job create \
+  --file azureml/pipeline.yml \
+  --set inputs.dataset_version=v2 \
+  --set inputs.min_pr_auc=0.65 \
+  --query name -o tsv)
+
+echo "Pipeline Job creado: $JOB_NAME"
+
+# Seguir los logs en tiempo real desde consola
+az ml job stream --name "$JOB_NAME"
+
+# Registrar el modelo solo si el job terminó en Completed
+az ml model create \
+  --name fraud-detector \
+  --type custom_model \
+  --path "azureml://jobs/$JOB_NAME/outputs/promoted_model"
+```
+
+### Paso 4.4: Registrar y administrar el Schedule semanal en Azure ML (`schedule-retrain.yml`)
+
+```bash
+# Crear el Schedule (aparece en Assets -> Jobs -> All schedules)
+az ml schedule create --file azureml/schedule-retrain.yml
+
+# Ver schedules activos
+az ml schedule list -o table
+
+# Actualizar si editas el cron o pipeline.yml
+az ml schedule update --file azureml/schedule-retrain.yml
+
+# Pausar o reactivar para controlar costos
+az ml schedule disable --name fraud-detection-weekly-retrain
+az ml schedule enable --name fraud-detection-weekly-retrain
+```
+
+### Paso 4.5: Desplegar el modelo en `green`, correr Smoke Test y hacer Canary / Swap
+
+```bash
+ENDPOINT="fraud-endpoint-gb-02"
+MODEL_VERSION="2"
+
+# 1. Crear endpoint (si no existe)
+az ml online-endpoint create --file azureml/endpoint.yml --name "$ENDPOINT"
+
+# 2. Crear o actualizar deployment green con 0% de tráfico inicial
+az ml online-deployment create \
+  --file azureml/deployment-green.yml \
+  --endpoint-name "$ENDPOINT" \
+  --set model="azureml:fraud-detector:$MODEL_VERSION"
+
+# 3. Smoke test directo contra green antes de mover tráfico
+SCORING_URI=$(az ml online-endpoint show --name "$ENDPOINT" --query scoring_uri -o tsv)
+API_KEY=$(az ml online-endpoint get-credentials --name "$ENDPOINT" --query primaryKey -o tsv)
+
+curl -sS -X POST "$SCORING_URI" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "azureml-model-deployment: green" \
+  -d '{"data":[{"amount":4800.0,"hour_of_day":3,"distance_from_home_km":320.0,"tx_count_last_1h":6,"avg_amount_30d":120.0,"account_age_days":25,"is_international":1,"card_present":0,"merchant_category":"crypto_exchange","channel":"online"}]}'
+
+# 4. Canary (10% green / 90% blue)
+az ml online-endpoint update --name "$ENDPOINT" --traffic "green=10 blue=90"
+
+# 5. Swap completo (100% green / 0% blue)
+az ml online-endpoint update --name "$ENDPOINT" --traffic "green=100 blue=0"
+```
+
+### Paso 4.6: Configurar GitHub Secrets desde consola para activar `CT` y `CD`
+
+Con [GitHub CLI (`gh`)](https://cli.github.com/) y `az` en la misma terminal:
+
+```bash
+# 1. Crear Service Principal en Azure y guardar su JSON en variable
+SP_JSON=$(az ad sp create-for-rbac \
+  --name "sp-fraud-mlops-github" \
+  --role contributor \
+  --scopes /subscriptions/181cfad1-27ea-4cda-a249-4acb86103ae2/resourceGroups/softka-demo \
+  --sdk-auth)
+
+# 2. Cargar Secrets y Variable en GitHub Actions
+gh secret set AZURE_CREDENTIALS --body "$SP_JSON"
+gh secret set AZURE_SUBSCRIPTION_ID --body "181cfad1-27ea-4cda-a249-4acb86103ae2"
+gh secret set AZURE_RESOURCE_GROUP --body "softka-demo"
+gh secret set AZURE_ML_WORKSPACE --body "azure-ml-mlops"
+gh variable set AZURE_ML_ENDPOINT_NAME --body "fraud-endpoint-gb-02"
+
+# 3. Disparar CT (Continuous Training) manualmente desde consola
+gh workflow run ct-train-model.yml -f dataset_version=v2 -f min_pr_auc=0.65 -f register_schedule=true
+
+# 4. O disparar solo CD de modelos manualmente
+gh workflow run cd-deploy-model.yml -f target_deployment=green -f canary_percent=10 -f auto_promote_100=true
+```
